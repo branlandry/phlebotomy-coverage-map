@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mobile Phlebotomy — Coverage Map</title>
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  :root { --brand:#0b7285; --brand-fill:#15aabf; --ink:#1b2733; }
+  * { box-sizing: border-box; }
+  html,body { margin:0; height:100%; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--ink); }
+  #map { position:absolute; inset:0; }
+  .panel {
+    position:absolute; top:14px; left:14px; z-index:5; width:312px;
+    background:#fff; border-radius:12px; box-shadow:0 6px 24px rgba(0,0,0,.18);
+    padding:16px 16px 14px; max-height:calc(100% - 28px); overflow:auto;
+  }
+  .panel h1 { font-size:15px; margin:0 0 2px; }
+  .panel .sub { font-size:12px; color:#667; margin:0 0 12px; }
+  .searchrow { display:flex; gap:6px; }
+  #zip { flex:1; padding:9px 11px; font-size:15px; border:1px solid #ccd3da; border-radius:8px; outline:none; }
+  #zip:focus { border-color:var(--brand); }
+  #go { padding:0 14px; font-size:14px; background:var(--brand); color:#fff; border:none; border-radius:8px; cursor:pointer; }
+  #go:hover { background:#095c6b; }
+  #result { margin-top:10px; font-size:13px; min-height:18px; }
+  .pill { display:inline-block; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:600; }
+  .pill.yes { background:#d3f9d8; color:#2b8a3e; }
+  .pill.no { background:#ffe3e3; color:#c92a2a; }
+  .stats { margin-top:14px; padding-top:12px; border-top:1px solid #eef1f4; font-size:12px; color:#556; line-height:1.7; }
+  .stats b { color:var(--ink); }
+  .legend { margin-top:12px; font-size:12px; display:flex; align-items:center; gap:8px; }
+  .swatch { width:16px; height:16px; border-radius:4px; background:var(--brand-fill); opacity:.55; border:1px solid var(--brand); }
+  .swatch.dot { border-radius:50%; background:#e8590c; opacity:1; border:2px solid #fff; box-shadow:0 0 0 1px #e8590c; }
+  .foot { margin-top:12px; font-size:11px; color:#94a0ac; }
+  .maplibregl-popup-content { font-size:13px; padding:10px 12px; border-radius:8px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <h1>Mobile Phlebotomy Coverage</h1>
+  <p class="sub">Areas we currently service, by ZIP code.</p>
+  <div class="searchrow">
+    <input id="zip" inputmode="numeric" maxlength="5" placeholder="Search a ZIP code…" />
+    <button id="go">Go</button>
+  </div>
+  <div id="result"></div>
+  <div class="legend"><span class="swatch"></span> Covered ZIP area</div>
+  <div class="stats" id="stats">Loading coverage…</div>
+  <div class="foot">Boundaries: U.S. Census ZCTA 2020. Internal use.</div>
+</div>
+<script>
+const map = new maplibregl.Map({
+  container:'map',
+  style:'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+  center:[-96, 38], zoom:3.6, maxZoom:14, minZoom:2.5
+});
+map.addControl(new maplibregl.NavigationControl({showCompass:false}), 'top-right');
+
+let zipIndex = {};
+let popup = null;
+
+map.on('load', async () => {
+  // coverage fill
+  const cov = await (await fetch('coverage.json')).json();
+  map.addSource('coverage', {type:'geojson', data:cov});
+  map.addLayer({ id:'coverage-fill', type:'fill', source:'coverage',
+    paint:{'fill-color':'#15aabf','fill-opacity':0.45} });
+  map.addLayer({ id:'coverage-line', type:'line', source:'coverage',
+    paint:{'line-color':'#0b7285','line-width':0.4,'line-opacity':0.5} });
+
+  // search index + stats
+  zipIndex = await (await fetch('zipindex.json')).json();
+  const rep = await (await fetch('report.json')).json();
+  document.getElementById('stats').innerHTML =
+    `<b>${rep.total_zips.toLocaleString()}</b> covered ZIP codes<br>` +
+    `<b>${rep.in_search_index.toLocaleString()}</b> mapped &amp; searchable (${(100*rep.in_search_index/rep.total_zips).toFixed(2)}%)<br>` +
+    `<b>${rep.unmapped_count}</b> federal-only ZIPs without a physical location`;
+});
+
+function searchZip(){
+  const z = document.getElementById('zip').value.trim().padStart(5,'0');
+  const res = document.getElementById('result');
+  if(!/^\d{5}$/.test(z)){ res.innerHTML = '<span class="pill no">Enter a 5-digit ZIP</span>'; return; }
+  const hit = zipIndex[z];
+  if(popup){ popup.remove(); popup=null; }
+  if(hit){
+    const [lat,lng,city,st] = hit;
+    res.innerHTML = `<span class="pill yes">Covered</span> &nbsp;${z} — ${city}, ${st}`;
+    map.flyTo({center:[lng,lat], zoom:10, speed:1.4});
+    popup = new maplibregl.Popup({offset:8})
+      .setLngLat([lng,lat])
+      .setHTML(`<b>${z}</b> — ${city}, ${st}<br><span style="color:#2b8a3e;font-weight:600">In coverage area</span>`)
+      .addTo(map);
+  } else {
+    res.innerHTML = `<span class="pill no">Not covered</span> &nbsp;${z} is not in our service list`;
+  }
+}
+document.getElementById('go').addEventListener('click', searchZip);
+document.getElementById('zip').addEventListener('keydown', e => { if(e.key==='Enter') searchZip(); });
+</script>
+</body>
+</html>
